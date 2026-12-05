@@ -8,6 +8,17 @@ How the versions work (the third number is the ZMK version):
 
 # FEATURES NEXT (not released yet)
 =======================================
+# NEW FEATURES
+- [x] Brightness in percent, `CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT`: `&ol_brt` / `&ol_brts` take 1..100 %,
+      the panel gets that percent of 255; a step goes to the next multiple of its size
+      (100 95 .. 10 5 1). Never 0: lowering the brightness no longer looks like a sudden blackout.
+      `CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT_MIN` (default 1). A value saved before is kept (at most 100 %).
+- [x] DIM, `CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT_DIM` (on with the percent mode; SSD1306 / SH1106 on I2C):
+      one step under the lowest percent, contrast 0 with a short pre-charge and the lowest VCOMH,
+      the darkest the panel gives while still on; the panel's own timing comes back when leaving it.
+- [x] README: "Battery life (approximations)" for 110 mAh per half (worked out, not measured).
+      Tested with ZMK v0.4 on a Corne with two 128x32 SSD1306 and zmk-nice-oled.
+
 # CHANGES
 - [x] README: versions, branches and tags explained
 - [x] CHANGELOG.txt added

@@ -51,7 +51,11 @@ static const struct i2c_dt_spec oled_i2c = I2C_DT_SPEC_GET(DT_CHOSEN(zephyr_disp
 #endif
 
 static struct zmk_oled_brightness_state state = {
+#if IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT)
+    .brightness = (CONFIG_ZMK_OLED_BRIGHTNESS_DEFAULT * 100 + 127) / 255,
+#else
     .brightness = CONFIG_ZMK_OLED_BRIGHTNESS_DEFAULT,
+#endif
     .contrast = CONFIG_ZMK_OLED_BRIGHTNESS_DEFAULT,
 };
 
@@ -88,6 +92,76 @@ static uint8_t clamp_u8(uint16_t value) {
 
     return value;
 }
+
+#if IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT)
+/* Percent mode (05.12.2026): brightness is 1..100 %, never 0 (to put the screen out there is
+ * ZMK's external power). The panel gets contrast = percent of 255, at least 1. */
+#define PCT_MIN CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT_MIN
+
+/* DIM (05.12.2026): one step under PCT_MIN, kept as 0 ("0.1"): contrast 0 and a short pre-charge
+ * and the lowest VCOMH, the darkest the SSD1306 gives while still on (as the LOW power profile).
+ * Contrast 0 does not put an SSD1306 out. Leaving it puts the panel's own timing back. */
+#if IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT_DIM) && ZMK_OLED_BRIGHTNESS_HAS_DIRECT_I2C_CONTRAST &&     \
+    !ZMK_OLED_BRIGHTNESS_HAS_PWM_BACKLIGHT
+#define PCT_LOWEST 0
+#else
+#define PCT_LOWEST PCT_MIN
+#endif
+
+static int send_oled_commands(const uint8_t *commands, size_t len);
+
+static uint8_t clamp_pct(int value) {
+    if (value <= 0) {
+        return PCT_LOWEST;
+    }
+    return CLAMP(value, PCT_MIN, 100);
+}
+
+#if PCT_LOWEST == 0
+static bool dimmed;
+
+static void dim_apply(bool on) {
+    if (on == dimmed) {
+        return;
+    }
+    uint8_t cmds[] = {0xD9, on ? 0x11 : DT_PROP_OR(DT_CHOSEN(zephyr_display), prechargep, 0x22),
+                      0xDB, on ? 0x00 : 0x20};
+    if (send_oled_commands(cmds, sizeof(cmds)) == 0) {
+        dimmed = on;
+    }
+}
+#endif
+
+static uint8_t pct_to_contrast(uint8_t pct) {
+    if (pct == 0) {
+        return 0; /* DIM */
+    }
+    uint16_t c = (pct * 255 + 50) / 100;
+    return CLAMP(c, 1, 255);
+}
+
+/* 100 95 .. 10 5 MIN going down, MIN 5 10 .. 100 going up: on the multiples of the step */
+static int pct_step(int pct, int delta) {
+    int step = delta < 0 ? -delta : delta;
+    if (step == 0) {
+        return pct;
+    }
+    if (delta < 0) {
+        if (pct <= PCT_MIN) {
+            return PCT_LOWEST; /* under the lowest percent: DIM, if there is one */
+        }
+        int next = ((pct - 1) / step) * step;
+        return next < PCT_MIN ? PCT_MIN : next;
+    }
+    if (pct < PCT_MIN) {
+        return PCT_MIN; /* out of DIM */
+    }
+    if (pct < step) {
+        return step;
+    }
+    return MIN((pct / step + 1) * step, 100);
+}
+#endif
 
 static void raise_changed(void) {
     raise_zmk_oled_brightness_changed((struct zmk_oled_brightness_changed){
@@ -138,7 +212,11 @@ static int set_oled_brightness_internal(uint8_t brightness, bool persist) {
         return -ENODEV;
     }
 
+#if IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT)
+    uint8_t next = clamp_pct(brightness);
+#else
     uint8_t next = CLAMP(brightness, 0, 100);
+#endif
     int ret = led_set_brightness(backlight, BACKLIGHT_LED, next);
     if (ret < 0) {
         LOG_WRN("OLED PWM backlight rejected brightness: %d", ret);
@@ -164,16 +242,25 @@ static int set_oled_brightness_internal(uint8_t brightness, bool persist) {
         return -ENODEV;
     }
 
+#if IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT)
+    uint8_t next = clamp_pct(brightness);
+    uint8_t contrast = pct_to_contrast(next);
+#if PCT_LOWEST == 0
+    dim_apply(next == 0);
+#endif
+#else
     uint8_t next = clamp_u8(brightness);
-    int ret = set_oled_contrast(next);
+    uint8_t contrast = next;
+#endif
+    int ret = set_oled_contrast(contrast);
     if (ret < 0) {
         LOG_WRN("OLED brightness-as-contrast unsupported or rejected: %d", ret);
         return ret;
     }
 
-    if (state.brightness != next || state.contrast != next) {
+    if (state.brightness != next || state.contrast != contrast) {
         state.brightness = next;
-        state.contrast = next;
+        state.contrast = contrast;
         raise_changed();
 
         if (persist) {
@@ -190,6 +277,9 @@ int zmk_oled_brightness_set(uint8_t brightness) {
 }
 
 int zmk_oled_brightness_step(int16_t delta) {
+#if IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT)
+    return zmk_oled_brightness_set((uint8_t)pct_step(state.brightness, delta));
+#endif
     int16_t next = (int16_t)state.brightness + delta;
 
 #if ZMK_OLED_BRIGHTNESS_HAS_PWM_BACKLIGHT
@@ -321,7 +411,13 @@ int zmk_oled_power_profile_set(uint8_t profile) {
         return ret;
     }
 
+#if IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT)
+    return zmk_oled_brightness_set(profile == ZMK_OLED_POWER_PROFILE_LOW    ? PCT_MIN
+                                   : profile == ZMK_OLED_POWER_PROFILE_HIGH ? 100
+                                   : (contrast * 100 + 127) / 255);
+#else
     return zmk_oled_brightness_set(contrast);
+#endif
 }
 
 static int zmk_oled_brightness_init(void) {
@@ -360,12 +456,18 @@ static int settings_set(const char *name, size_t len, settings_read_cb read_cb, 
         return ret;
     }
 
+#if IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT)
+    /* a value saved before the percent mode (0..255) ends up at 100 % at most, never at 0 */
+    loaded_state.brightness = clamp_pct(loaded_state.brightness);
+    loaded_state.contrast = pct_to_contrast(loaded_state.brightness);
+#else
     loaded_state.brightness = clamp_u8(loaded_state.brightness);
     loaded_state.contrast = clamp_u8(loaded_state.contrast);
+#endif
     state = loaded_state;
 
-#if ZMK_OLED_BRIGHTNESS_HAS_PWM_BACKLIGHT
-    ret = set_oled_brightness_internal(state.brightness, false);
+#if ZMK_OLED_BRIGHTNESS_HAS_PWM_BACKLIGHT || IS_ENABLED(CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT)
+    ret = set_oled_brightness_internal(state.brightness, false); /* percent: DIM too */
 #else
     ret = set_oled_contrast_internal(state.contrast, false);
 #endif

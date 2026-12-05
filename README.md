@@ -79,6 +79,63 @@ See `examples/corne/oled_brightness.conf` and
 `examples/corne/oled_brightness.keymap` for the config and keymap fragments
 users should copy into their keyboard config.
 
+## Brightness in percent (never 0)
+
+With `CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT=y`, `&ol_brt` and `&ol_brts` work in percent (1..100)
+instead of raw contrast (0..255); the panel gets that percent of 255. A step goes to the next
+multiple of its size, and under the smallest one comes `CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT_MIN`
+(default 1), never 0:
+
+```
+&ol_brts ZMK_OLED_BRIGHTNESS_DOWN 5    // 100 95 90 .. 10 5 1 DIM
+&ol_brts ZMK_OLED_BRIGHTNESS_UP 5      // DIM 1 5 10 .. 95 100
+```
+
+DIM (`CONFIG_ZMK_OLED_BRIGHTNESS_PERCENT_DIM`, on by default; SSD1306 / SH1106 on I2C) is one
+step under the lowest percent, kept as 0 ("0.1 %"): contrast 0 plus a short pre-charge and the
+lowest VCOMH, the darkest the panel gives while still on (an SSD1306 is not put out by contrast 0).
+How dark depends on the panel. Leaving DIM puts the panel's own pre-charge and VCOMH back.
+Tried on a Corne with two 128x32 SSD1306 (05.12.2026): the difference to 1 % shows and the screen
+still reads well indoors.
+
+### No abrupt blackout any more
+
+Without percent mode, a step of 16 out of 255 makes the screen jump, and at the bottom it seems
+to go out. With it, lowering the brightness is smooth: 5 % at a time from 100 % down to 1 %, then
+DIM, and the screen never goes out. At 1 % a 128x32 OLED takes about **+0.5-1 mA**, against about
+**+3-6 mA** for the same screen at ZMK's normal brightness without this module.
+
+## Battery life (approximations)
+
+> **These numbers are approximations, not measurements.** They are worked out from typical
+> currents (fictitious figures, not read on a meter). Each user should draw their own conclusions
+> by trying the module on their own keyboard.
+
+Assumed: a **110 mAh** battery in each half, nice!nano (nRF52840), a 128x32 SSD1306 OLED on each
+half, ZMK v0.4 over Bluetooth. The screens were tried with **[zmk-nice-oled](https://github.com/mctechnology17/zmk-nice-oled)**.
+
+| Setup | Battery, each half (approx.) |
+|---|---|
+| ZMK with this screen, without this module (normal brightness) | usually not even a week |
+| zmk-oled-brightness at 1 % or DIM, with zmk-nice-oled | **2-3 weeks or more** \* |
+| zmk-oled-brightness at 1 % or DIM, with ZMK's default status screen (no custom screen) | **about 2-4 weeks** \* |
+
+\* With ZMK's idle on: the screen blanks while the keyboard is not used
+(`CONFIG_ZMK_DISPLAY_BLANK_ON_IDLE`) and the board goes to sleep (`CONFIG_ZMK_SLEEP`).
+
+Why the numbers move so much:
+
+- An OLED draws current for every pixel that is on, and more the higher the contrast. Its
+  controller and charge pump keep a few hundred µA whatever the contrast, so even DIM is not "no
+  screen".
+- ZMK alone (Bluetooth, no screen) averages about 0.1-0.3 mA on a central and well under 0.1 mA
+  on a peripheral.
+- A busy custom screen (animations, many pixels) wakes the processor and the I2C bus more often
+  than ZMK's simple default screen: that is why the default screen lasts longer.
+
+The easiest way to get your own number: write down the battery % of each half at the start and
+at the end of a normal day, once at 1 % or DIM and once at full brightness.
+
 ## Versions, branches and tags
 
 All my ZMK projects follow the same rules. The idea is that every project can be paired with ZMK in its different versions (v0.3, v0.4, ...), so you always know which branch or tag fits the ZMK version you use.

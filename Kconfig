@@ -33,6 +33,30 @@ config ZMK_OLED_BRIGHTNESS_STEP
     default 16
     range 1 255
 
+config ZMK_OLED_BRIGHTNESS_PERCENT
+    bool "Brightness in percent, never off (steps on multiples, e.g. 100 95 .. 10 5 1, then DIM)"
+    help
+      &ol_brt / &ol_brts (the behaviors of examples/corne/oled_brightness.overlay) work in
+      percent (1..100) instead of raw contrast:
+      the panel gets that percent of 255. A step goes to the next multiple of its size, and under
+      the smallest one comes ZMK_OLED_BRIGHTNESS_PERCENT_MIN, never 0: to put the screen out
+      there is ZMK's external power (&ext_power). A value saved before is kept, at most 100 %.
+
+config ZMK_OLED_BRIGHTNESS_PERCENT_MIN
+    int "Lowest brightness in percent mode"
+    default 1
+    range 1 100
+    depends on ZMK_OLED_BRIGHTNESS_PERCENT
+
+config ZMK_OLED_BRIGHTNESS_PERCENT_DIM
+    bool "One step under the lowest percent: the darkest the panel gives while still on"
+    default y
+    depends on ZMK_OLED_BRIGHTNESS_PERCENT
+    help
+      Under ZMK_OLED_BRIGHTNESS_PERCENT_MIN one more step, kept as 0 (call it 0.1 %): contrast 0,
+      a short pre-charge and the lowest VCOMH (as the LOW power profile). An SSD1306 stays on
+      with contrast 0. Only for SSD1306 / SH1106 on I2C (direct commands); elsewhere no step.
+
 config ZMK_OLED_BRIGHTNESS_DIRECT_I2C_CONTRAST
     bool "Use direct SSD1306/SH1106 I2C contrast command"
     default y
